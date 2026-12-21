@@ -2,11 +2,13 @@
 
 import pandas as pd
 import numpy as np
+import unicodedata
+from itertools import combinations
+from difflib import SequenceMatcher
 
 pd.set_option('display.max_columns', None)
 
 pasta = 'dados_brutos/dados_stackOverflow/so_enxuta_2023-2026'
-
 
 # 1 - lendo o arquivo CSV com os dados do StackOverflow
 
@@ -34,8 +36,7 @@ df = pd.read_csv(f'{pasta}/so_enxuta_2023-2026.csv', sep=',', encoding='utf-8', 
 # print("Valores nulos por coluna:")
 # print(valores_nulos)
 
-""" A maior parte dos dados nulos é estrutural, ou seja, a pergunta não existia naquele ano. Dessa forma, será feita separação conceitual de dois tipos de nulos: nulos estruturais e nulos de preenchimento. """
-
+# 6 - A maior parte dos dados nulos é estrutural, ou seja, a pergunta não existia naquele ano. Dessa forma, será feita separação conceitual de dois tipos de nulos: nulos estruturais e nulos de preenchimento.
 def definir_valor_nulo(df, ano):
     """ Define o valor nulo para cada coluna de acordo com o tipo de nulo (estrutural ou de preenchimento) para um determinado ano. Dentro de preenchimento, há ainda a distinção entre colunas numéricas e não numéricas. """
     df_ano = df[df['SurveyYear'] == ano].copy()
@@ -46,7 +47,7 @@ def definir_valor_nulo(df, ano):
     
     colunas_texto = [coluna for coluna in coluna_preenchimento if coluna not in colunas_numericas]
     
-    df_ano[coluna_estruturais] = df_ano[coluna_estruturais].fillna('N/A')
+    df_ano[coluna_estruturais] = df_ano[coluna_estruturais].fillna(np.nan)
     
     df_ano[colunas_texto] = df_ano[colunas_texto].fillna('Não informado')
     
@@ -67,17 +68,71 @@ def classificar_anualmente_colunas_nulas(df, ano):
     
     return colunas_estruturais, colunas_preenchimento
 
-# 6 - Aplicando a função para cada ano de pesquisa e concatenando os resultados em um único DataFrame
+# 7 - Aplicando a função para cada ano de pesquisa e concatenando os resultados em um único DataFrame
 anos = df['SurveyYear'].unique()    
-df_limpo = pd.concat([definir_valor_nulo(df, ano) for ano in anos], ignore_index=True)
+df_campos_nulos_definidos = pd.concat([definir_valor_nulo(df, ano) for ano in anos], ignore_index=True)
 
-print(df_limpo.head())
+# 8 - Limpeza de caracteres invisíveis e agrupamento de categorias parecidas para inspeção
+def auditar_caracteres_incomuns(df, coluna):
+    """ Detecta caracteres invisíveis e 'suspeitos' varrendo os campos e armazenando
+        os caracteres que não são padrão ASCII
+    """
+    unicos = df[coluna].dropna().astype(str).unique()
+    suspeitos = {}
 
-# 7 - Eliminar valores duplicados, caso existam
-df_limpo = df_limpo.drop_duplicates()
+    for valor in unicos:
+        for letra in valor:
+            if ord(letra) > 127 or (ord(letra) < 32):
+                chave = f"{repr(letra)} (U+{ord(letra):04X} - {unicodedata.name(letra, 'DESCONHECIDO')})"
+                suspeitos.setdefault(chave, set()).add(valor)
 
-# 8 - Limpeza de espaços em branco nas colunas de texto
-df_limpo = df_limpo.apply(lambda x: x.str.strip() if x.dtype in ['object', 'string'] else x)
+    if not suspeitos:
+        print(f"[{coluna}] Apenas caracteres ASCII padrão")
 
-# 9 - Salvando o DataFrame limpo em um novo arquivo parquet
-df_limpo.to_parquet(f'dados_tratados/so_enxuta_2023-2026_limpo.parquet', index=False)
+    for tipo, exemplos in suspeitos.items():
+        print(f" {tipo}:  {len(exemplos)} valor(es). Ex: {list(exemplos)[:2]}")
+
+
+# 9 - Encontrar par parecidos usando a biblioteca difflib
+def encontrar_pares_similares(df, coluna, limite=0.70):
+    unicos = sorted(df[coluna].dropna().astype(str).unique())
+    pares = []
+
+    for item1, item2 in combinations(unicos, 2):
+        if min(len(item1), len(item2))/max(len(item1), len(item2)) < 0.5:
+            continue
+        score = SequenceMatcher(None, item1.lower(), item2.lower()).ratio()
+        if score >= limite:
+            pares.append((score, item1, item2))
+
+    if not pares:
+        print(f"[{coluna}] Nenhum par com similaridade >= {limite}.")
+
+    pares.sort(reverse=True)
+    if not pares:
+        print(f"[{coluna}] Nenhum par com similaridade >= {limite}.")
+        return
+
+    print(f"[{coluna}] Pares muito parecidos (top 20):")
+    for score, item1, item2 in pares[:2]:
+        print(f"  [{score:.2f}] {item1!r}  <-->  {item2!r}")
+
+colunas_cat = df_campos_nulos_definidos.select_dtypes(include=["object", "string", "category"]).columns
+
+for col in colunas_cat[2:]:
+    print("=" * 60)
+    auditar_caracteres_incomuns(df_campos_nulos_definidos, col)
+    encontrar_pares_similares(df_campos_nulos_definidos, col, limite=0.70)
+
+
+
+# print(df_limpo.head())
+
+# #  - Eliminar valores duplicados, caso existam
+# df_limpo = df_limpo.drop_duplicates()
+
+# #  - Limpeza de espaços em branco nas colunas de texto
+# df_limpo = df_limpo.apply(lambda x: x.str.strip() if x.dtype in ['object', 'string'] else x)
+
+# #  - Salvando o DataFrame limpo em um novo arquivo parquet
+# df_limpo.to_parquet(f'dados_tratados/so_enxuta_2023-2026_limpo.parquet', index=False)
