@@ -90,7 +90,7 @@ def auditar_caracteres_incomuns(df, coluna):
         print(f"[{coluna}] Apenas caracteres ASCII padrão")
 
     for tipo, exemplos in suspeitos.items():
-        print(f" {tipo}:  {len(exemplos)} valor(es). Ex: {list(exemplos)[:2]}")
+        print(f" {tipo}:  {len(exemplos)} valor(es) em {coluna}. Ex: {list(exemplos)[:2]}")
 
 
 # 9 - Encontrar par parecidos usando a biblioteca difflib
@@ -114,12 +114,19 @@ def encontrar_pares_similares(df, coluna, limite=0.70):
         return
 
     print(f"[{coluna}] Pares muito parecidos (top 20):")
-    for score, item1, item2 in pares[:2]:
+    for score, item1, item2 in pares[:4]:
         print(f"  [{score:.2f}] {item1!r}  <-->  {item2!r}")
 
 colunas_cat = df_campos_nulos_definidos.select_dtypes(include=["object", "string", "category"]).columns
 
+# Colunas cujo o valor são textos muito grandes causando lentidão no SequenceMatcher, estarão sob análise posteriormente
+colunas_ignoradas = ['AISelect', 'AIFrustration', 'AIWorkflowUseCurrently Using', 'AIWorkflowUseCurrently mostly AI', 'AIWorkflowUseCurrently partially AI',
+                      'AIWorkflowUseCurrentlyUse', 'AIAgentChange', 'AIAgentImpactStrongly agree', 'AIAgentImpactSomewhat agree', 'AIAgentImpactNeutral',
+                      'AIAgentImpactSomewhat disagree', 'AIAgentImpactStrongly disagree', 'AnswersTrust' ]
+
 for col in colunas_cat[2:]:
+    if col in colunas_ignoradas:
+        continue
     print("=" * 60)
     auditar_caracteres_incomuns(df_campos_nulos_definidos, col)
     encontrar_pares_similares(df_campos_nulos_definidos, col, limite=0.70)
