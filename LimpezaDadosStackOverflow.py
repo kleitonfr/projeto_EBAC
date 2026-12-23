@@ -1,18 +1,20 @@
-""" Módulo para integração de dados entre as quatro anos de pesquisa do StackOverflow. """
+""" Módulo para integração e limpeza dos dados dos três anos de pesquisa do StackOverflow (2023 a 2025). """
 
 import pandas as pd
-import numpy as np
 import unicodedata
 from itertools import combinations
 from difflib import SequenceMatcher
 
 pd.set_option('display.max_columns', None)
 
-pasta = 'dados_brutos/dados_stackOverflow/so_enxuta_2023-2026'
+pasta = 'dados_brutos/dados_stackOverflow/so_enxuta_2023-2025'
+
+# A auditoria (etapas 8 e 9) apenas imprime sugestões e é lenta. Deixe True só quando quiser inspecionar as categorias.
+EXECUTAR_AUDITORIA = False
 
 # 1 - lendo o arquivo CSV com os dados do StackOverflow
 
-# df = pd.read_csv(f'{pasta}/so_enxuta_2023-2026.csv', sep=',', encoding='utf-8', low_memory=False)
+# df = pd.read_csv(f'{pasta}/so_enxuta_2023-2025.csv', sep=',', encoding='utf-8', low_memory=False)
 
 # 2 - verificando as colunas com dtypes
 
@@ -26,7 +28,7 @@ pasta = 'dados_brutos/dados_stackOverflow/so_enxuta_2023-2026'
 #     print('\n')
 
 # 4 - Correção de tipos de dados para evitar problemas de memória e garantir consistência
-df = pd.read_csv(f'{pasta}/so_enxuta_2023-2026.csv', sep=',', encoding='utf-8', low_memory=False, dtype={'SurveyYear': str, 'ResponseId': str, 'WorkExp': str, 'JobSat': str})
+df = pd.read_csv(f'{pasta}/so_enxuta_2023-2025.csv', sep=',', encoding='utf-8', low_memory=False, dtype={'SurveyYear': str, 'ResponseId': str, 'WorkExp': str, 'JobSat': str})
 
 # print(df.dtypes, '\n')
 
@@ -38,22 +40,20 @@ df = pd.read_csv(f'{pasta}/so_enxuta_2023-2026.csv', sep=',', encoding='utf-8', 
 
 # 6 - A maior parte dos dados nulos é estrutural, ou seja, a pergunta não existia naquele ano. Dessa forma, será feita separação conceitual de dois tipos de nulos: nulos estruturais e nulos de preenchimento.
 def definir_valor_nulo(df, ano):
-    """ Define o valor nulo para cada coluna de acordo com o tipo de nulo (estrutural ou de preenchimento) para um determinado ano. Dentro de preenchimento, há ainda a distinção entre colunas numéricas e não numéricas. """
+    """ Define o valor nulo para cada coluna de acordo com o tipo de nulo (estrutural ou de preenchimento) para um determinado ano.
+        Nulos estruturais e nulos de colunas numéricas permanecem como NaN. Nulos de preenchimento em colunas de texto recebem 'Não informado'. """
     df_ano = df[df['SurveyYear'] == ano].copy()
-    colunas = classificar_anualmente_colunas_nulas(df, ano)
-    coluna_estruturais, coluna_preenchimento = colunas
-    
+
+    # as colunas estruturais (pergunta inexistente no ano) ficam como NaN, por isso só interessam as de preenchimento
+    _, coluna_preenchimento = classificar_anualmente_colunas_nulas(df, ano)
+
     colunas_numericas = [coluna for coluna in coluna_preenchimento if pd.api.types.is_numeric_dtype(df_ano[coluna])]
-    
+
     colunas_texto = [coluna for coluna in coluna_preenchimento if coluna not in colunas_numericas]
-    
-    df_ano[coluna_estruturais] = df_ano[coluna_estruturais].fillna(np.nan)
-    
+
     df_ano[colunas_texto] = df_ano[colunas_texto].fillna('Não informado')
-    
-    df_ano[colunas_numericas] = df_ano[colunas_numericas].fillna(np.nan)    
-    
-    return df_ano    
+
+    return df_ano
 
 def classificar_anualmente_colunas_nulas(df, ano):
     """ Classifica as colunas nulas em estruturais e de preenchimento para um determinado ano. """
@@ -94,7 +94,7 @@ def auditar_caracteres_incomuns(df, coluna):
 
 
 # 9 - Encontrar par parecidos usando a biblioteca difflib
-def encontrar_pares_similares(df, coluna, limite=0.70):
+def encontrar_pares_similares(df, coluna, limite=0.70, top=4):
     unicos = sorted(df[coluna].dropna().astype(str).unique())
     pares = []
 
@@ -105,41 +105,43 @@ def encontrar_pares_similares(df, coluna, limite=0.70):
         if score >= limite:
             pares.append((score, item1, item2))
 
-    if not pares:
-        print(f"[{coluna}] Nenhum par com similaridade >= {limite}.")
-
     pares.sort(reverse=True)
     if not pares:
         print(f"[{coluna}] Nenhum par com similaridade >= {limite}.")
         return
 
-    print(f"[{coluna}] Pares muito parecidos (top 20):")
-    for score, item1, item2 in pares[:4]:
+    print(f"[{coluna}] Pares muito parecidos (top {top}):")
+    for score, item1, item2 in pares[:top]:
         print(f"  [{score:.2f}] {item1!r}  <-->  {item2!r}")
 
 colunas_cat = df_campos_nulos_definidos.select_dtypes(include=["object", "string", "category"]).columns
 
-# Colunas cujo o valor são textos muito grandes causando lentidão no SequenceMatcher, estarão sob análise posteriormente
-colunas_ignoradas = ['AISelect', 'AIFrustration', 'AIWorkflowUseCurrently Using', 'AIWorkflowUseCurrently mostly AI', 'AIWorkflowUseCurrently partially AI',
-                      'AIWorkflowUseCurrentlyUse', 'AIAgentChange', 'AIAgentImpactStrongly agree', 'AIAgentImpactSomewhat agree', 'AIAgentImpactNeutral',
-                      'AIAgentImpactSomewhat disagree', 'AIAgentImpactStrongly disagree', 'AnswersTrust' ]
+# Colunas cujo o valor são textos muito grandes (ou com várias respostas separadas por ';') causam lentidão no SequenceMatcher
+# e comparar combinações de respostas não ajuda a achar categorias parecidas. Estarão sob análise posteriormente
+colunas_ignoradas = ['AIFrustration', 'AIWorkflowUseCurrently Using', 'AIWorkflowUseCurrently mostly AI', 'AIWorkflowUseCurrently partially AI','AIAgentImpactStrongly agree', 'AIAgentImpactSomewhat agree', 'AIAgentImpactNeutral', 'AIAgentImpactSomewhat disagree', 'AIAgentImpactStrongly disagree','LearnCode', 'LearnCode_2025', 'AIHuman']
 
-for col in colunas_cat[2:]:
-    if col in colunas_ignoradas:
-        continue
-    print("=" * 60)
-    auditar_caracteres_incomuns(df_campos_nulos_definidos, col)
-    encontrar_pares_similares(df_campos_nulos_definidos, col, limite=0.70)
+# SurveyYear e ResponseId são identificadores, não categorias para auditar
+colunas_auditadas = [col for col in colunas_cat if col not in ['SurveyYear', 'ResponseId'] and col not in colunas_ignoradas]
 
+if EXECUTAR_AUDITORIA:
+    for col in colunas_auditadas:
+        print("=" * 60)
+        auditar_caracteres_incomuns(df_campos_nulos_definidos, col)
+        encontrar_pares_similares(df_campos_nulos_definidos, col, limite=0.70)
 
+# 10 - Eliminar valores duplicados, caso existam
+# O ResponseId só é único dentro de cada ano, então a duplicata verdadeira é o par (SurveyYear, ResponseId).
+# Não se usa o DataFrame inteiro sem o ID: linhas iguais podem ser apenas respondentes que deixaram quase tudo em branco.
+df_limpo = df_campos_nulos_definidos.drop_duplicates(subset=['SurveyYear', 'ResponseId']).reset_index(drop=True)
 
-# print(df_limpo.head())
+# 11 - Limpeza de espaços em branco nas colunas de texto
+# Remove espaços nas pontas e troca qualquer sequência de espaços ou tabulações por um único espaço
+# (ex.: 'USD\tUnited States dollar' e 'USD United States dollar' passam a ser a mesma categoria)
+for col in colunas_cat:
+    df_limpo[col] = df_limpo[col].str.strip().str.replace(r'\s+', ' ', regex=True)
 
-# #  - Eliminar valores duplicados, caso existam
-# df_limpo = df_limpo.drop_duplicates()
+print(df_limpo.shape)
+print(df_limpo.head())
 
-# #  - Limpeza de espaços em branco nas colunas de texto
-# df_limpo = df_limpo.apply(lambda x: x.str.strip() if x.dtype in ['object', 'string'] else x)
-
-# #  - Salvando o DataFrame limpo em um novo arquivo parquet
-# df_limpo.to_parquet(f'dados_tratados/so_enxuta_2023-2026_limpo.parquet', index=False)
+# 12 - Salvando o DataFrame limpo em um novo arquivo parquet
+df_limpo.to_parquet('dados_tratados/so_enxuta_2023-2025_limpo.parquet', index=False)
